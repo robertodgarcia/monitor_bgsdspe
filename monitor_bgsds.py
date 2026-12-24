@@ -4,6 +4,7 @@ Sem argumentos, processa pendências e envia os PDFs com os resumos ao Telegram.
 Dependências: python -m pip install requests beautifulsoup4 PyPDF2
 """
 import argparse
+import time
 import os
 import re
 from datetime import datetime
@@ -33,8 +34,39 @@ def parse_data(texto):
     return None
 
 
+def consulta_sds(url, leitura):
+    """Repete apenas downloads em caso de falha temporária."""
+    esperas = (5, 15, 30)
+    total = len(esperas) + 1
+    for tentativa in range(1, total + 1):
+        print(f"SDS — tentativa {tentativa}/{total}: {url}", flush=True)
+        try:
+            resp = requests.get(url, timeout=(25, leitura))
+            if resp.status_code not in (408, 429, 500, 502, 503, 504):
+                resp.raise_for_status()
+                return resp
+            motivo = f"HTTP {resp.status_code}"
+            espera_servidor = resp.headers.get("Retry-After")
+        except requests.exceptions.SSLError:
+            raise
+        except (requests.Timeout, requests.ConnectionError,
+                requests.exceptions.ChunkedEncodingError) as erro:
+            motivo = type(erro).__name__
+            espera_servidor = None
+        if tentativa == total:
+            raise RuntimeError(f"SDS sem resposta válida após {total} tentativas ({motivo}). "
+                               "Verifique o acesso pelo GitHub Actions e execute novamente.")
+        pausa = esperas[tentativa - 1]
+        if espera_servidor:
+            if not espera_servidor.isdigit() or int(espera_servidor) > 120:
+                raise RuntimeError(f"SDS pediu para aguardar ({espera_servidor}). Tente mais tarde.")
+            pausa = max(pausa, int(espera_servidor))
+        print(f"Falha na SDS ({motivo}). Nova tentativa em {pausa} s.", flush=True)
+        time.sleep(pausa)
+
+
 def lista_boletins():
-    resp = requests.get(URL, timeout=60)
+    resp = consulta_sds(URL, 60)
     resp.raise_for_status()
     links = {}
     for a in BeautifulSoup(resp.text, "html.parser").select("a[href]"):
@@ -82,7 +114,7 @@ def envia_telegram(mensagem, arquivo):
 def processa(item, enviar):
     data, titulo, url = item
     print(titulo, url)
-    resp = requests.get(url, timeout=120)
+    resp = consulta_sds(url, 120)
     resp.raise_for_status()
     pdf = PdfReader(BytesIO(resp.content))
     nome = re.sub(r'[^\w .-]', '_', titulo)
@@ -113,7 +145,7 @@ def main():
     parser.add_argument("--telegram", action="store_true", help="Enviar também na consulta manual")
     args = parser.parse_args()
     alvo = datetime.strptime(args.data, "%d/%m/%Y") if args.data else None
-    print("Consultando a lista de boletins da SDS...")
+    print("Consultando a lista de boletins da SDS...", flush=True)
     boletins = lista_boletins()
     if not boletins:
         raise RuntimeError("Nenhum boletim identificado na página da SDS.")
