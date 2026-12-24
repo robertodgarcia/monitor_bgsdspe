@@ -32,6 +32,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests beautifulsoup4 PyPDF2
 
+      - name: Diagnosticar conexão com a SDS
+        run: |
+          echo "Resolução DNS:"
+          getent hosts www.sds.pe.gov.br
+
+          echo "Teste de conexão IPv4:"
+          curl -4 -v --connect-timeout 20 \
+            --max-time 40 \
+            https://www.sds.pe.gov.br/boletim-geral \
+            -o /dev/null || true
+
       - name: Rodar monitor do BGSDS
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
