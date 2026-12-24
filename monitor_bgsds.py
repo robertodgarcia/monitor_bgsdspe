@@ -57,7 +57,11 @@ def lista_boletins():
         href = a.get("href")
         if not href:
             continue
-        pdf_url = requests.compat.urljoin(URL, href)
+        pdf_url = requests.compat.urljoin(URL, href).replace(" ", "%20")
+        pdf_url = pdf_url.replace(
+            "https://sds.pe.gov.br/",
+            "https://www.sds.pe.gov.br/"
+        )
         boletins.append((data, texto, pdf_url))
 
     # Ordenar pela data real (mais recente primeiro)
