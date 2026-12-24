@@ -1,4 +1,4 @@
-"""Uso: python bgsds.py --data 23/12/2026
+"""Uso: python monitor_bgsds.py --data 23/12/2026
 Acrescente --telegram para enviar o resumo da consulta manual.
 Sem argumentos, processa pendências e envia os resumos ao Telegram.
 Dependências: python -m pip install requests beautifulsoup4 PyPDF2
@@ -37,3 +37,106 @@ def lista_boletins():
     resp = requests.get(URL, timeout=60)
     resp.raise_for_status()
     links = {}
+    for a in BeautifulSoup(resp.text, "html.parser").select("a[href]"):
+        titulo = a.get_text(" ", strip=True)
+        if "BGSDS" not in titulo.upper():
+            continue
+        data = parse_data(titulo)
+        if data:
+            url = urljoin(URL, a["href"].strip()).replace(" ", "%20")
+            url = re.sub(r"^https?://(?:www\.)?sds\.pe\.gov\.br/",
+                         "https://www.sds.pe.gov.br/", url)
+            links[url] = (data, titulo, url)
+    return sorted(links.values(), key=lambda item: item[0])
+
+
+def carrega_ultimo():
+    if LAST_ID_FILE.exists():
+        return datetime.fromisoformat(LAST_ID_FILE.read_text(encoding="utf-8-sig").strip())
+    return None
+
+
+def envia_telegram(mensagem):
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat = os.getenv("TELEGRAM_CHAT_ID")
+    if not token or not chat:
+        raise RuntimeError("Configure TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID.")
+    try:
+        resp = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                             json={"chat_id": chat, "text": mensagem, "parse_mode": "HTML"},
+                             timeout=60)
+        resp.raise_for_status()
+        if not resp.json().get("ok"):
+            raise RuntimeError("Telegram não confirmou o envio.")
+    except (requests.RequestException, ValueError):
+        raise RuntimeError("Falha no envio ao Telegram. Confira a conexão e as credenciais.") from None
+
+
+def processa(item, enviar):
+    data, titulo, url = item
+    print(titulo, url)
+    resp = requests.get(url, timeout=120)
+    resp.raise_for_status()
+    pdf = PdfReader(BytesIO(resp.content))
+    nome = re.sub(r'[^\w .-]', '_', titulo)
+    if not nome.lower().endswith(".pdf"):
+        nome += ".pdf"
+    pasta = PASTA / "boletins"
+    pasta.mkdir(exist_ok=True)
+    arquivo = pasta / nome
+    arquivo.write_bytes(resp.content)
+    print("PDF salvo em", arquivo)
+    texto = "\n".join(p.extract_text() or "" for p in pdf.pages).casefold()
+    linhas = ["<b>Relatório do Boletim Geral da SDS/PE</b>", escape(titulo),
+              f'<a href="{escape(url)}">Abrir PDF</a>']
+    if not texto.strip():
+        linhas.append("⚠️ PDF sem texto extraível. Confira o arquivo manualmente.")
+    else:
+        for palavra in KEYWORDS:
+            status = "✅ encontrada" if palavra.casefold() in texto else "❌ não encontrada"
+            linhas.append(f"• {escape(palavra)}: {status}")
+    print("\n".join(linhas[3:]))
+    if enviar:
+        envia_telegram("\n".join(linhas))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", help="Consulta manual em DD/MM/AAAA, sem alterar o TXT")
+    parser.add_argument("--telegram", action="store_true", help="Enviar também na consulta manual")
+    args = parser.parse_args()
+    alvo = datetime.strptime(args.data, "%d/%m/%Y") if args.data else None
+    print("Consultando a lista de boletins da SDS...")
+    boletins = lista_boletins()
+    if not boletins:
+        raise RuntimeError("Nenhum boletim identificado na página da SDS.")
+    if alvo:
+        selecionados = [b for b in boletins if b[0] == alvo]
+        if not selecionados:
+            raise RuntimeError(f"Nenhum boletim encontrado para {args.data}.")
+        for item in selecionados:
+            processa(item, args.telegram)
+        return
+
+    ultima = carrega_ultimo()
+    print("Última data no TXT:", ultima)
+    print("Data mais recente no site:", boletins[-1][0])
+    # Na primeira execução, limita a busca ao dia mais recente.
+    pendentes = [b for b in boletins if (b[0] > ultima if ultima else b[0] == boletins[-1][0])]
+    print("Boletins pendentes:", len(pendentes))
+    if not pendentes:
+        print("Nenhuma atualização.")
+    for dia in sorted({b[0] for b in pendentes}):
+        for item in pendentes:
+            if item[0] == dia:
+                processa(item, True)
+        # Só avança após concluir todos os envios do dia.
+        LAST_ID_FILE.write_text(dia.isoformat(), encoding="utf-8")
+        print("TXT atualizado para", dia.isoformat())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as erro:
+        raise SystemExit(f"Erro: {erro}") from None
