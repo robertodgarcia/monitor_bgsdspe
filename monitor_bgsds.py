@@ -1,6 +1,6 @@
 """Uso: python monitor_bgsds.py --data 23/12/2026
-Acrescente --telegram para enviar o resumo da consulta manual.
-Sem argumentos, processa pendências e envia os resumos ao Telegram.
+Acrescente --telegram para enviar o PDF com o resumo da consulta manual.
+Sem argumentos, processa pendências e envia os PDFs com os resumos ao Telegram.
 Dependências: python -m pip install requests beautifulsoup4 PyPDF2
 """
 import argparse
@@ -56,18 +56,25 @@ def carrega_ultimo():
     return None
 
 
-def envia_telegram(mensagem):
+def envia_telegram(mensagem, arquivo):
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat = os.getenv("TELEGRAM_CHAT_ID")
     if not token or not chat:
         raise RuntimeError("Configure TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID.")
     try:
-        resp = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                             json={"chat_id": chat, "text": mensagem, "parse_mode": "HTML"},
-                             timeout=60)
-        resp.raise_for_status()
-        if not resp.json().get("ok"):
-            raise RuntimeError("Telegram não confirmou o envio.")
+        with arquivo.open("rb") as pdf:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{token}/sendDocument",
+                data={"chat_id": chat, "caption": mensagem, "parse_mode": "HTML"},
+                files={"document": (arquivo.name, pdf, "application/pdf")},
+                timeout=180,
+            )
+        resposta = resp.json()
+        if not resp.ok or not resposta.get("ok") or not resposta.get("result", {}).get("document"):
+            detalhe = resposta.get("description", "Documento não confirmado")
+            raise RuntimeError(f"Telegram recusou {arquivo.name}: {detalhe}")
+        print("Anexo confirmado pelo Telegram:", arquivo.name,
+              "ID da mensagem:", resposta["result"].get("message_id"))
     except (requests.RequestException, ValueError):
         raise RuntimeError("Falha no envio ao Telegram. Confira a conexão e as credenciais.") from None
 
@@ -97,7 +104,7 @@ def processa(item, enviar):
             linhas.append(f"• {escape(palavra)}: {status}")
     print("\n".join(linhas[3:]))
     if enviar:
-        envia_telegram("\n".join(linhas))
+        envia_telegram("\n".join(linhas), arquivo)
 
 
 def main():
